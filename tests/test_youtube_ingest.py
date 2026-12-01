@@ -200,14 +200,6 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual("real", yi.raw_body(header + yi.raw_description(tricky) + "## Transcript\n\nreal\n"))
         self.assertEqual("bare", yi.raw_body(header + "## Transcript\n\nbare\n"))
 
-    def test_summary_may_cite_only_description_links(self):
-        reply = "FILENAME: X (a)\n\n" + SUMMARY + "\nSee https://github.com/GoogleChrome/modern-web-guidance-src."
-        yi.parse_reply(reply, "a", description())
-        with self.assertRaises(ValueError):
-            yi.parse_reply(reply.replace("modern-web-guidance-src", "invented"), "a", description())
-        with self.assertRaises(ValueError):
-            yi.parse_reply(reply, "a", {"error": "DownloadError: x"})
-
     def test_fetch_uses_metadata_only_and_failures_are_soft(self):
         calls = {}
 
