@@ -1,5 +1,7 @@
 """Fork: youtube-ingest files one checked ingest transaction per video (no network)."""
+import contextlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -191,6 +193,14 @@ class DescriptionTests(unittest.TestCase):
         ], links)
         self.assertEqual("https://a.example/x_(y)", yi.description_links("see https://a.example/x_(y).")[0][1])
 
+    def test_a_link_inside_a_paragraph_gets_its_own_sentence(self):
+        para = ("This long opening sentence talks about the video and goes on for quite a while, well past the "
+                "label limit. Go to https://example.com/x for a deal on things. Another sentence follows here.")
+        self.assertEqual([("Go to for a deal on things.", "https://example.com/x")], yi.description_links(para))
+        long_line = "word " * 40 + "https://example.com/y"
+        label = yi.description_links(long_line)[0][0]
+        self.assertTrue(label.endswith("...") and len(label) <= yi.LABEL_MAX + 3)
+
     def test_raw_body_reads_old_and_new_captures(self):
         header = "---\nsource: youtube\n---\n\n"
         self.assertEqual("old words", yi.raw_body(header + "old words\n"))
@@ -258,6 +268,47 @@ class DescriptionBundleTests(Fixture):
         # A refresh with the same transcript keeps the capture: no suffixed copy, no sidecar.
         again, _ = self.bundle(description=description(), existing=note_path)
         self.assertEqual([note_path, "wiki/log.md"], [w["path"] for w in again["writes"]])
+
+    def test_process_files_a_new_video_with_its_description(self):
+        class YoutubeDL:
+            def __init__(self, options):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def extract_info(self, url, download, process):
+                return {"description": DESCRIPTION_TEXT, "chapters": [{"start_time": 0, "title": "Intro"}]}
+
+        module = type(sys)("yt_dlp")
+        module.YoutubeDL = YoutubeDL
+        sys.modules["yt_dlp"] = module
+        self.addCleanup(sys.modules.pop, "yt_dlp")
+        prompts = []
+
+        def summarize(transcript, title, author, lang, attempts=2):
+            prompts.append((transcript, title, author, lang))
+            return "Makita vs DeWalt Drill Test (Kaleb Ross)", SUMMARY
+
+        for name, value in (("fetch_meta", lambda vid: ("Title", "Kaleb Ross")),
+                            ("fetch_transcript", lambda vid, lang=None: ("raw words", "en")),
+                            ("summarize_haiku", summarize)):
+            original = getattr(yi, name)
+            setattr(yi, name, value)
+            self.addCleanup(setattr, yi, name, original)
+        args = type("Args", (), {"force": False, "lang": None, "ollama_model": None, "dry_run": False})()
+        with contextlib.redirect_stdout(io.StringIO()):
+            yi.process(self.vault, "https://youtu.be/zlv4TAi9Ob4", args, self.conventions)
+        self.assertEqual([("raw words", "Title", "Kaleb Ross", "en")], prompts)
+        note = (self.vault / "wiki/sources/Makita vs DeWalt Drill Test (Kaleb Ross).md").read_text(encoding="utf-8")
+        self.assertIn('  - "Docs: https://example.com/docs?a=1"', note)
+        self.assertIn("## Video description\n\n````text\n", note)
+        raw = (self.vault / ".raw/youtube/Makita vs DeWalt Drill Test (Kaleb Ross).md").read_text(encoding="utf-8")
+        self.assertIn("## Description\n\n", raw)
+        self.assertTrue(raw.endswith("## Transcript\n\nraw words\n"))
 
     def test_failed_description_is_noted_and_the_ingest_goes_on(self):
         bundle, note_path = self.bundle(description={"error": "DownloadError: blocked"})

@@ -115,6 +115,10 @@ one session may share one):
 5. **Close.** Set `enrichment: done`, add the source ledger record, and draft
    the log entry with the core's `log-entry` command (`--op ingest`).
 
+Enrichment never edits `description_links`, `description_capture` or the
+`## Video description` section: they are the uploader's words, not claims to
+verify.
+
 `enrichment: pending` marks an interrupted run, and `--list-pending` is the
 recovery queue, not the normal end state. If enrichment cannot run, leave the
 note pending and say so.
