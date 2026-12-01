@@ -324,8 +324,15 @@ class DescriptionBundleTests(Fixture):
         self.assertEqual(note.count("\n"), note.count("\r\n"))
         self.assertIn("\r\n## Video description\r\n", note)
         self.assertFalse(yi.needs_description(note))
+        # A stray LF line (the core's address line) keeps its LF; every other old line its CRLF.
+        mixed = crlf.replace("type: source\r\n", "type: source\n", 1)
+        out = yi.add_description(mixed, vid="zlv4TAi9Ob4", description=description(),
+                                 conventions=self.conventions, today="2026-12-01")
+        self.assertIn("\ntype: source\n", out)
+        self.assertEqual(out.count("\n") - 1, out.count("\r\n"))
+        self.assertTrue(out.endswith("\\#1\r\n"))
         with self.assertRaises(ValueError):
-            yi.add_description(crlf + "lone\n", vid="zlv4TAi9Ob4", description=description(),
+            yi.add_description(crlf + "bare\rcr", vid="zlv4TAi9Ob4", description=description(),
                                conventions=self.conventions, today="2026-12-01")
 
 if __name__ == "__main__":

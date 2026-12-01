@@ -45,6 +45,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -706,13 +707,29 @@ def section_bounds(lines, heading):
 
 
 def _to_lf(text):
-    """(LF text, was CRLF). Notes filed on Windows use CRLF; mixed endings are refused
-    because converting them back would change bytes the backfill must not touch."""
-    if not text.startswith("---\r\n"):
+    """(LF text, uses CRLF). Notes filed on Windows use CRLF, some with a stray LF
+    line; a bare CR is refused."""
+    if "\r" not in text:
         return text, False
-    if text.count("\n") != text.count("\r\n") or "\r" in text.replace("\r\n", ""):
-        raise ValueError("note mixes line endings")
-    return text.replace("\r\n", "\n"), True
+    if "\r" in text.replace("\r\n", ""):
+        raise ValueError("note holds a bare carriage return")
+    return text.replace("\r\n", "\n"), text.startswith("---\r\n")
+
+
+def _restore_endings(original, new_lf, crlf):
+    """Give `new_lf` the original's line endings: every unchanged line keeps its own,
+    every new line takes the note's dominant one."""
+    # The text after the last newline has no ending; it never takes part in the match.
+    old, old_tail = original.split("\n")[:-1], original.rsplit("\n", 1)[-1]
+    new, new_tail = new_lf.split("\n")[:-1], new_lf.rsplit("\n", 1)[-1]
+    out = []
+    matcher = difflib.SequenceMatcher(None, [line.removesuffix("\r") for line in old], new, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            out += old[i1:i2]
+        else:
+            out += [line + "\r" if crlf else line for line in new[j1:j2]]
+    return "\n".join([*out, old_tail if new_tail == old_tail else new_tail])
 
 
 def _split_note(text):
@@ -749,6 +766,7 @@ def add_description(text, *, vid, description, conventions, today, capture_path=
     properties go last in the frontmatter (replacing earlier ones), `updated`
     becomes today, and the section replaces its old self or ends the note. A CRLF
     note stays CRLF."""
+    original = text
     text, crlf = _to_lf(text)
     head, lines, body = _split_note(text)
     kept, skipping = [], False
@@ -774,7 +792,7 @@ def add_description(text, *, vid, description, conventions, today, capture_path=
     else:
         body = body.rstrip("\n") + "\n\n" + section
     result = head + "\n".join(kept) + "\n---\n" + body
-    return result.replace("\n", "\r\n") if crlf else result
+    return _restore_endings(original, result, crlf) if "\r" in original else result
 
 
 def youtube_notes(vault, ids=None):
