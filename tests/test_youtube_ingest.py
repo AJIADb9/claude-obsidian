@@ -317,6 +317,24 @@ class DescriptionBundleTests(Fixture):
         self.assertNotIn("### Chapters", replaced)
         self.assertEqual(1, replaced.count("description_links:"))
 
+    def test_backfill_keeps_a_windows_note_crlf(self):
+        yi.apply(self.vault, self.bundle()[0])
+        note_path = yi.already_filed(self.vault, "zlv4TAi9Ob4")
+        path = self.vault / note_path
+        crlf = path.read_text(encoding="utf-8").replace("\n", "\r\n")
+        path.write_bytes(crlf.encode("utf-8"))
+        self.assertTrue(yi.needs_description(crlf))
+        bundle, done = yi.build_refresh_bundle(self.vault, [(note_path, "zlv4TAi9Ob4", description())],
+                                               today="2026-12-01", conventions=self.conventions)
+        self.assertEqual([note_path], done)
+        yi.apply(self.vault, bundle)
+        note = path.read_bytes().decode("utf-8")
+        self.assertEqual(note.count("\n"), note.count("\r\n"))
+        self.assertIn("\r\n## Video description\r\n", note)
+        self.assertFalse(yi.needs_description(note))
+        with self.assertRaises(ValueError):
+            yi.add_description(crlf + "lone\n", vid="zlv4TAi9Ob4", description=description(),
+                               conventions=self.conventions, today="2026-12-01")
 
 if __name__ == "__main__":
     unittest.main()
