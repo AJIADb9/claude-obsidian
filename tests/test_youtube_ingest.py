@@ -160,5 +160,163 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(("en", "en"), yi.fetch_transcript("zlv4TAi9Ob4"))
 
 
+DESCRIPTION_TEXT = (
+    f"Modern Web Guidance {DASH} a free plugin. #webdev [[not a link]]\n"
+    "```js\nconst x = 1;\n```\n\n"
+    "\U0001F517 Relevant Links\n"
+    "Modern Web Guidance: https://developer.chrome.com/docs/modern-web-guidance\n"
+    "GitHub:\nhttps://github.com/GoogleChrome/modern-web-guidance-src\n"
+    f"Docs {DASH} https://www.youtube.com/redirect?event=video_description&q=https%3A%2F%2Fexample.com%2Fdocs%3Fa%3D1&v=x\n"
+    "Repeat: https://github.com/GoogleChrome/modern-web-guidance-src."
+)
+
+
+def description(text=DESCRIPTION_TEXT, chapters=((0, "Intro"), (31, "What [it] is #1"))):
+    return {"text": yi.unwrap_redirects(text), "chapters": list(chapters)}
+
+
+class DescriptionTests(unittest.TestCase):
+    def test_redirects_unwrap_and_nothing_else_changes(self):
+        text = yi.unwrap_redirects(DESCRIPTION_TEXT)
+        self.assertIn(f"Docs {DASH} https://example.com/docs?a=1\n", text)
+        self.assertNotIn("youtube.com/redirect", text)
+        self.assertEqual(DESCRIPTION_TEXT.split("Docs")[0], text.split("Docs")[0])
+
+    def test_links_keep_their_label_line(self):
+        links = yi.description_links(yi.unwrap_redirects(DESCRIPTION_TEXT))
+        self.assertEqual([
+            ("Modern Web Guidance", "https://developer.chrome.com/docs/modern-web-guidance"),
+            ("GitHub", "https://github.com/GoogleChrome/modern-web-guidance-src"),
+            ("Docs", "https://example.com/docs?a=1"),
+        ], links)
+        self.assertEqual("https://a.example/x_(y)", yi.description_links("see https://a.example/x_(y).")[0][1])
+
+    def test_raw_body_reads_old_and_new_captures(self):
+        header = "---\nsource: youtube\n---\n\n"
+        self.assertEqual("old words", yi.raw_body(header + "old words\n"))
+        new = header + yi.raw_description(description()) + yi.TRANSCRIPT_HEADING + "\nnew words\n"
+        self.assertEqual("new words", yi.raw_body(new))
+        tricky = description(text="## Transcript\nfake")
+        self.assertEqual("real", yi.raw_body(header + yi.raw_description(tricky) + "## Transcript\n\nreal\n"))
+        self.assertEqual("bare", yi.raw_body(header + "## Transcript\n\nbare\n"))
+
+    def test_summary_may_cite_only_description_links(self):
+        reply = "FILENAME: X (a)\n\n" + SUMMARY + "\nSee https://github.com/GoogleChrome/modern-web-guidance-src."
+        yi.parse_reply(reply, "a", description())
+        with self.assertRaises(ValueError):
+            yi.parse_reply(reply.replace("modern-web-guidance-src", "invented"), "a", description())
+        with self.assertRaises(ValueError):
+            yi.parse_reply(reply, "a", {"error": "DownloadError: x"})
+
+    def test_fetch_uses_metadata_only_and_failures_are_soft(self):
+        calls = {}
+
+        class YoutubeDL:
+            def __init__(self, options):
+                calls["options"] = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def extract_info(self, url, download, process):
+                calls.update(url=url, download=download, process=process)
+                return {"description": DESCRIPTION_TEXT.replace("\n", "\r\n"),
+                        "chapters": [{"start_time": 0.0, "title": "Intro "}, {"title": "broken"}]}
+
+        module = type(sys)("yt_dlp")
+        module.YoutubeDL = YoutubeDL
+        sys.modules["yt_dlp"] = module
+        self.addCleanup(sys.modules.pop, "yt_dlp")
+        fetched = yi.fetch_description("uzf5HXtZUEc")
+        self.assertEqual((False, False), (calls["download"], calls["process"]))
+        self.assertTrue(calls["options"]["skip_download"])
+        self.assertEqual(yi.unwrap_redirects(DESCRIPTION_TEXT), fetched["text"])
+        self.assertEqual([(0, "Intro")], fetched["chapters"])
+
+        def boom(self, url, download, process):
+            raise RuntimeError("ERROR: [youtube] x: Video unavailable\nmore")
+        YoutubeDL.extract_info = boom
+        self.assertEqual({"error": "RuntimeError: [youtube] x: Video unavailable"}, yi.try_fetch_description("x"))
+
+
+class DescriptionBundleTests(Fixture):
+    def test_new_ingest_files_the_description_verbatim(self):
+        bundle, note_path = self.bundle(description=description())
+        result = yi.apply(self.vault, bundle)
+        self.assertIn(note_path, result["changed_paths"])
+        note = (self.vault / note_path).read_text(encoding="utf-8")
+        frontmatter = note.split("\n---\n", 1)[0]
+        self.assertTrue(frontmatter.endswith(
+            '\ndescription_links:\n'
+            '  - "Modern Web Guidance: https://developer.chrome.com/docs/modern-web-guidance"\n'
+            '  - "GitHub: https://github.com/GoogleChrome/modern-web-guidance-src"\n'
+            f'  - "Docs: https://example.com/docs?a=1"'))
+        text = yi.unwrap_redirects(DESCRIPTION_TEXT)
+        self.assertIn(f"## Video description\n\n````text\n{text}\n````\n", note)
+        self.assertIn("- [0:31](https://www.youtube.com/watch?v=zlv4TAi9Ob4&t=31s) What \\[it\\] is \\#1\n", note)
+        self.assertIn("A drill test - two drills compared.", note)
+        raw = (self.vault / ".raw/youtube/Makita vs DeWalt Drill Test (Kaleb Ross).md").read_text(encoding="utf-8")
+        self.assertIn(f"## Description\n\n{text}\n\n## Chapters\n\n- 0:00 Intro\n", raw)
+        self.assertTrue(raw.endswith("## Transcript\n\nraw words\n"))
+        self.assertEqual(note_path, yi.already_filed(self.vault, "zlv4TAi9Ob4"))
+        self.assertFalse(yi.needs_description(note))
+        # A refresh with the same transcript keeps the capture: no suffixed copy, no sidecar.
+        again, _ = self.bundle(description=description(), existing=note_path)
+        self.assertEqual([note_path, "wiki/log.md"], [w["path"] for w in again["writes"]])
+
+    def test_failed_description_is_noted_and_the_ingest_goes_on(self):
+        bundle, note_path = self.bundle(description={"error": "DownloadError: blocked"})
+        yi.apply(self.vault, bundle)
+        note = (self.vault / note_path).read_text(encoding="utf-8")
+        self.assertIn("## Video description\n\ndescription: unavailable (DownloadError: blocked)\n", note)
+        self.assertNotIn("description_links", note)
+        self.assertTrue(yi.needs_description(note))
+
+    def test_force_over_an_old_capture_adds_a_description_capture(self):
+        yi.apply(self.vault, self.bundle()[0])
+        existing = yi.already_filed(self.vault, "zlv4TAi9Ob4")
+        bundle, _ = self.bundle(description=description(), existing=existing)
+        sidecar = ".raw/youtube/Makita vs DeWalt Drill Test (Kaleb Ross) (description).md"
+        self.assertIn(sidecar, [w["path"] for w in bundle["writes"]])
+        self.assertIn(sidecar, bundle["source_manifest_updates"])
+        yi.apply(self.vault, bundle)
+        note = (self.vault / existing).read_text(encoding="utf-8")
+        self.assertIn(f'description_capture: "{sidecar}"', note)
+
+    def test_backfill_adds_only_the_description(self):
+        yi.apply(self.vault, self.bundle()[0])
+        note_path = yi.already_filed(self.vault, "zlv4TAi9Ob4")
+        path = self.vault / note_path
+        enriched = path.read_text(encoding="utf-8").replace("enrichment: pending", "enrichment: done") + "\n## Related\n\n- [[Other]]\n"
+        path.write_text(enriched, encoding="utf-8")
+        self.assertTrue(yi.needs_description(enriched))
+        bundle, done = yi.build_refresh_bundle(self.vault, [(note_path, "zlv4TAi9Ob4", description())],
+                                               today="2026-12-01", conventions=self.conventions)
+        self.assertEqual([note_path], done)
+        result = yi.apply(self.vault, bundle)
+        sidecar = ".raw/youtube/Makita vs DeWalt Drill Test (Kaleb Ross) (description).md"
+        self.assertIn(sidecar, result["changed_paths"])
+        note = path.read_text(encoding="utf-8")
+        old_lines = [line for line in enriched.split("\n") if not line.startswith("updated:")]
+        self.assertEqual(old_lines, [line for line in note.split("\n") if line in old_lines][:len(old_lines)])
+        self.assertIn("updated: 2026-12-01", note)
+        self.assertTrue(note.endswith("- [0:31](https://www.youtube.com/watch?v=zlv4TAi9Ob4&t=31s) What \\[it\\] is \\#1\n"))
+        self.assertIn("\n- **youtube** | Video descriptions added to 1 notes\n", (self.vault / "wiki/log.md").read_text(encoding="utf-8"))
+        self.assertFalse(yi.needs_description(note))
+        # A rerun rewrites the section in place and reuses the capture.
+        again = yi.add_description(note, vid="zlv4TAi9Ob4", description=description(), conventions=self.conventions,
+                                   today="2026-12-01", capture_path=sidecar)
+        self.assertEqual(note, again)
+        moved = note + "\n## Later\n\nkept\n"
+        replaced = yi.add_description(moved, vid="zlv4TAi9Ob4", description=description(chapters=()),
+                                      conventions=self.conventions, today="2026-12-01", capture_path=sidecar)
+        self.assertTrue(replaced.endswith("````\n\n## Later\n\nkept\n"))
+        self.assertNotIn("### Chapters", replaced)
+        self.assertEqual(1, replaced.count("description_links:"))
+
+
 if __name__ == "__main__":
     unittest.main()
