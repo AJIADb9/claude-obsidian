@@ -845,7 +845,7 @@ def build_refresh_bundle(vault, items, *, today, conventions):
 
     `items` holds (note path, video id, description). Notes are re-read here, so
     the hashes are fresh; failed fetches never reach this point."""
-    writes, expected, manifest, done = [], {}, {}, []
+    writes, expected, manifest, done, refreshed = [], {}, {}, [], 0
     for note_path, vid, description in items:
         text = read_text(vault, note_path)
         if text is None:
@@ -865,6 +865,7 @@ def build_refresh_bundle(vault, items, *, today, conventions):
             continue
         writes.append({"path": note_path, "mode": "replace", "content": new})
         expected[note_path] = sha(text)
+        refreshed += not needs_description(text)
         if sidecar and sidecar[2]:
             writes.append({"path": sidecar[0], "mode": "create", "content": sidecar[1]})
             expected[sidecar[0]] = None
@@ -872,7 +873,10 @@ def build_refresh_bundle(vault, items, *, today, conventions):
         done.append(note_path)
     if not done:
         return None, []
-    block = logfmt.format_entry("youtube", f"Video descriptions added to {len(done)} notes", [
+    counts = [f"added to {len(done) - refreshed}" if len(done) > refreshed else "",
+              f"refreshed in {refreshed}" if refreshed else ""]
+    title = "Video descriptions " + ", ".join(c for c in counts if c) + " notes"
+    block = logfmt.format_entry("youtube", title, [
         f"Added `{DESC_SECTION[3:]}` and `{DESC_LINKS}` from yt-dlp metadata; no summary rewritten.",
         f"Verbatim text kept in create-only `{RAW_DIR}/<note> (description).md` captures.",
     ])
@@ -882,7 +886,8 @@ def build_refresh_bundle(vault, items, *, today, conventions):
     writes.append({"path": "wiki/log.md", "mode": "replace",
                    "content": logfmt.insert_entry(log_old, today, block)})
     expected["wiki/log.md"] = sha(log_old)
-    digest = hashlib.sha256("\n".join(sorted(done)).encode("utf-8") + today.encode()).hexdigest()[:10]
+    # The new contents, not just the paths, so a same-day rerun never reuses a completed id.
+    digest = hashlib.sha256(json.dumps(writes, sort_keys=True).encode("utf-8")).hexdigest()[:10]
     bundle = {
         "schema": "claude-obsidian.transaction.v1",
         "operation_id": f"ingest-{today.replace('-', '')}-youtube-descriptions-{digest}",
