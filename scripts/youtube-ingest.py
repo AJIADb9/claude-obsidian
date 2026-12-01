@@ -730,7 +730,18 @@ def section_bounds(lines, heading):
     return (start, len(lines)) if start is not None else None
 
 
+def _to_lf(text):
+    """(LF text, was CRLF). Notes filed on Windows use CRLF; mixed endings are refused
+    because converting them back would change bytes the backfill must not touch."""
+    if not text.startswith("---\r\n"):
+        return text, False
+    if text.count("\n") != text.count("\r\n") or "\r" in text.replace("\r\n", ""):
+        raise ValueError("note mixes line endings")
+    return text.replace("\r\n", "\n"), True
+
+
 def _split_note(text):
+    text, _ = _to_lf(text)
     block = cv.frontmatter_block(text)
     if block is None or block[3] != "\n":
         raise ValueError("note has no LF frontmatter block")
@@ -752,7 +763,7 @@ def needs_description(text):
     try:
         _, _, body = _split_note(text)
     except ValueError:
-        return False
+        return True  # reported by the backfill instead of skipped silently
     lines = body.split("\n")
     bounds = section_bounds(lines, DESC_SECTION)
     return bounds is None or any(line.startswith(DESC_UNAVAILABLE) for line in lines[bounds[0]:bounds[1]])
@@ -761,7 +772,9 @@ def needs_description(text):
 def add_description(text, *, vid, description, conventions, today, capture_path=None):
     """Put the description into an existing note and touch nothing else: its
     properties go last in the frontmatter (replacing earlier ones), `updated`
-    becomes today, and the section replaces its old self or ends the note."""
+    becomes today, and the section replaces its old self or ends the note. A CRLF
+    note stays CRLF."""
+    text, crlf = _to_lf(text)
     head, lines, body = _split_note(text)
     kept, skipping = [], False
     for line in lines:
@@ -785,7 +798,8 @@ def add_description(text, *, vid, description, conventions, today, capture_path=
         body = before + section + ("\n" + after.lstrip("\n") if after.strip() else "")
     else:
         body = body.rstrip("\n") + "\n\n" + section
-    return head + "\n".join(kept) + "\n---\n" + body
+    result = head + "\n".join(kept) + "\n---\n" + body
+    return result.replace("\n", "\r\n") if crlf else result
 
 
 def youtube_notes(vault, ids=None):
@@ -818,7 +832,11 @@ def build_refresh_bundle(vault, items, *, today, conventions):
         text = read_text(vault, note_path)
         if text is None:
             continue
-        _, lines, _ = _split_note(text)
+        try:
+            _, lines, _ = _split_note(text)
+        except ValueError as exc:
+            say(f"  ! {note_path}: {exc}; left untouched")
+            continue
         name = PurePosixPath(note_path).stem
         sidecar = description_capture(
             vault, name, vid=vid, title=_property(lines, "title") or "unknown",
