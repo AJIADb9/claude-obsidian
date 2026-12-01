@@ -260,11 +260,40 @@ def unwrap_redirects(text):
     return "".join(out + [text[last:]])
 
 
+LABEL_MAX = 120
+SENTENCE_END = re.compile(r"[.!?](?=\s)")
+
+
+def _tidy(text):
+    return re.sub(r"\s+", " ", URL_RE.sub(" ", text)).strip(" :|-\u2013\u2014")
+
+
+def _clip(text):
+    if len(text) <= LABEL_MAX:
+        return text
+    return text[:LABEL_MAX].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
+
+
+def _url_label(line, start, end):
+    """The URL's line without its URLs; inside a long paragraph, only its own sentence."""
+    label = _tidy(line)
+    if len(label) <= LABEL_MAX:
+        return label
+    before, after = line[:start], line[end:]
+    ends = list(SENTENCE_END.finditer(before))
+    if ends:
+        before = before[ends[-1].end():]
+    if match := SENTENCE_END.search(after):
+        after = after[:match.end()]
+    return _clip(_tidy(before + " " + after))
+
+
 def description_links(text):
     """[(label, url)] in order, one per distinct URL.
 
-    The label is the URL's own line without the URL, or, for a bare URL line, the
-    nearest line above it that holds no URL ("Docs:" then the link below it).
+    The label is the URL's own line without the URL (its own sentence when the line
+    is a long paragraph), or, for a bare URL line, the nearest line above it that
+    holds no URL ("Docs:" then the link below it). Labels stop at 120 characters.
     """
     links, seen, above = [], set(), ""
     for line in text.split("\n"):
@@ -273,15 +302,11 @@ def description_links(text):
             if line.strip():
                 above = line.strip()
             continue
-        rest = line
-        for _, _, url in found:
-            rest = rest.replace(url, " ")
-        label = re.sub(r"\s+", " ", rest).strip(" :|-\u2013\u2014")
-        label = label or above.strip().rstrip(":").strip()
-        for _, _, url in found:
-            if url not in seen:
-                seen.add(url)
-                links.append((label, url))
+        for start, end, url in found:
+            if url in seen:
+                continue
+            seen.add(url)
+            links.append((_url_label(line, start, end) or _clip(_tidy(above)), url))
     return links
 
 
