@@ -5,6 +5,15 @@ description: "Ingest supplied source material into an Obsidian vault with proven
 
 # Ingest sources
 
+## Setup
+
+Plain text ingest needs no adapter. If a needed variable is unset, run `source ~/.config/agent-skills/env` in Bash.
+If it is still unset, stop and identify the missing variable.
+
+| Variable | Purpose | Example |
+| --- | --- | --- |
+| `WIKI_INGEST_DOC2MD` | Path to the local Docling adapter for binary documents and other supported files | `/path/to/doc2md.py` |
+
 Turn supplied material into grounded, cross-linked notes without changing the
 source. Treat `inbox/` as visible staging and `.raw/` as the legacy immutable
 source archive. Files already present in either location remain user-owned and
@@ -54,14 +63,15 @@ Capture maturity is adapter-dependent:
   canonical claim whose only locator is an outside-vault path.
 - URL capture requires an available network/fetch adapter and explicit consent.
 - PDFs, Word, PowerPoint, Excel, EPUB, HTML files, images and email are read
-  through the Docling adapter: `~/.claude/bin/doc2md.py`, run on the GPU under
+  through the configured Docling adapter `$WIKI_INGEST_DOC2MD`, run on the GPU under
   the CUDA-enabled `docling` uv tool's interpreter (local, no cloud, built-in
   OCR). Never `uvx docling`; that copy is CPU-only.
 
   ```bash
+  : "${WIKI_INGEST_DOC2MD:?Set WIKI_INGEST_DOC2MD}"
   d2m="$(uv tool dir)/docling/bin/python"
-  "$d2m" ~/.claude/bin/doc2md.py "$FILE" > "$SCRATCH/$NAME.md"   # add --pages 1-5 for a range
-  "$d2m" ~/.claude/bin/doc2md.py "$F1" "$F2" -o "$SCRATCH"        # batch: one model load
+  "$d2m" "$WIKI_INGEST_DOC2MD" "$FILE" > "$SCRATCH/$NAME.md"   # add --pages 1-5 for a range
+  "$d2m" "$WIKI_INGEST_DOC2MD" "$F1" "$F2" -o "$SCRATCH"        # batch: one model load
   ```
 
   Paginated inputs (PDF, images, pptx) carry `<!-- page N -->` anchors; cite
