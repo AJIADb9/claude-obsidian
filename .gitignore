@@ -154,5 +154,5 @@ _attachments/
 # Project-scope MCP config may carry commands or credentials; never commit the live file.
 .mcp.json
 
-# Serena project data lives in /home/ajiadb9/source/serena-data (project_serena_folder_location)
+# Serena project data lives outside the repo (project_serena_folder_location)
 .serena/
